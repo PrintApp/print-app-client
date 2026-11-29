@@ -30,7 +30,15 @@ class PrintAppWordpress extends PrintAppClient {
             'product_id': this.params.product?.id || event.data.productId
         };
         const response = await this.post('print_app_save_project', data);
-        if (event.data.saveForLater) window.location.href = './my-account/';
+        // Save for later ends on the store's My Account page, where the saved
+        // design is listed. The plugin sends its URL (accountUrl, from
+        // wc_get_page_permalink): the slug follows the site language and can
+        // be renamed, so a fixed English path lands on a 404 -- 'mon-compte' on
+        // a French store (pomelo-creation.com, 2026-11-29). A plugin older than
+        // 2.4.8 sends none: fall back to WooCommerce's default slug from the
+        // site root, not relative to the product page as before.
+        if (event.data.saveForLater)
+            window.location.href = this.params?.accountUrl || window.printAppParams?.accountUrl || '/my-account/';
         return response;
     }
 
