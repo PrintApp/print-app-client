@@ -9,6 +9,8 @@
 .printapp-commands { display: flex; flex-direction: column; gap: 1rem; margin-bottom: 1rem; }
 .printapp-commands>*{ max-width: 35rem; margin-left: 0; }
 .printapp-commands > button > * { pointer-events: none; }
+/* Personalise after checkout: "you can also personalise later" / "you personalise this after checkout" */
+.printapp-timing-note { margin: 0 0 1rem; max-width: 35rem; font-size: 0.9em; opacity: 0.8; }
 
 /* Sized while CLOSED too (scale(0), z-index -10 and pointer-events: none
    keep it invisible and click-through). A connector can swap the design

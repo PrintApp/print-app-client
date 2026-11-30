@@ -154,6 +154,7 @@
 				this.model.state.mode = params.mode || 'new-project';
 				if (this.model.env.noInstance) this.managePage();
 				else if (this.model.env.renderUserProjects) this.renderUserProjects();
+				else if (this.personaliseTiming() === 'after_order') this.renderAfterOrder();
 				else this.createUi();
 
 				//	Product pages that also run Print Options: bind to the widget
@@ -163,6 +164,51 @@
 			}
 			
 			renderUserProjects() {}		// to be overridden in wordpress.js
+
+			/**
+			 * Personalise after checkout (printapp-api orderpersonalise.mjs): when this
+			 * product is personalised. 'checkout' (before add to cart, every store's
+			 * behaviour before this existed), 'either' (now, or after checkout on the
+			 * store's order page) or 'after_order' (only after checkout). The store's
+			 * init answer carries it only when it isn't 'checkout'.
+			 */
+			personaliseTiming() {
+				const value = this.model.env?.personaliseTiming;
+				return value === 'either' || value === 'after_order' ? value : 'checkout';
+			}
+			/** Customization Required, for this product: never when it can be
+			 *  personalised after checkout, whatever the store setting says. */
+			requiresDesign() {
+				return !!this.model.env?.settings?.forceCustomization && this.personaliseTiming() === 'checkout';
+			}
+			/** A short line under the buttons (or in their place), as text. */
+			timingNote(text) {
+				const base = this.model.ui.base;
+				if (!base || !text) return;
+				base.querySelector('.printapp-timing-note')?.remove();
+				const note = document.createElement('p');
+				note.className = 'printapp-timing-note';
+				note.textContent = text;
+				base.appendChild(note);
+			}
+			/** 'either': the editor as usual, with a note that later works too. */
+			showTimingNote() {
+				if (this.personaliseTiming() !== 'either') return;
+				const lang = this.model.env?.language || {};
+				this.timingNote(lang.personalise_later_note || 'You can also personalise this after checkout, using the link in your order confirmation email.');
+			}
+			/** 'after_order': no editor on this page, only a note. The cart button is
+			 *  the store's own: nothing to hold. */
+			renderAfterOrder() {
+				this.fire('ui:create');
+				this.loadStyling();
+				this.setMainDiv();
+				const lang = this.model.env?.language || {};
+				this.model.ui.base?.replaceChildren();
+				this.timingNote(lang.personalise_after_order_note || 'You personalise this after checkout: the link is in your order confirmation email.');
+				this.bootStep('afterOrder', { afterOrder: true });
+				this.fire('ui:created');
+			}
 
 			async createUi() {
 				this.fire('ui:create');
@@ -177,7 +223,9 @@
 					referrerPolicy: this.model.ui.frame.referrerPolicy,
 				} });
 				this.watchFrame();
-				this.createCommandUI();
+				//	The command UI rewrites the buttons' container, so the timing note
+				//	goes in after it.
+				this.createCommandUI().then(() => this.showTimingNote(), () => {});
 				this.model.act.uiCreated = true;
 				//	The store's custom CSS/JS before the cart button lookup: the
 				//	lookup only takes a VISIBLE button, and a store whose theme CSS
@@ -501,6 +549,8 @@
 			}
 
 			showApp(event) {
+				//	No editor on this page (personalised after checkout only)
+				if (!this.model.ui.frame) return;
 				this.fire('app:before:show');
 				this.lockScroll();
 
@@ -563,7 +613,7 @@
 			 */
 			handleCartBtn() {
 				const button = this.model.ui.cartButton;
-				if (!this.model?.env?.settings?.forceCustomization || !button) return;
+				if (!this.requiresDesign() || !button) return;
 				//	Filecheck's upload box owns Add to cart (watchFilecheck): it
 				//	opens it for a design or an upload, so hiding it here would
 				//	stop the shopper who uploads.
@@ -869,7 +919,7 @@
 					window.dispatchEvent(new CustomEvent('filecheck:alternative', { detail: {
 						source: 'printapp',
 						done: this.designIn(),
-						required: !!this.model.env?.settings?.forceCustomization && !this.model.act.editorDown,
+						required: this.requiresDesign() && !this.model.act.editorDown,
 						message: lang.filecheck_using_design || 'Using your design. Upload a file to use it instead.',
 					} }));
 				} catch (e) { /* no CustomEvent: an old browser keeps the old behaviour */ }
@@ -1775,7 +1825,8 @@
 				this.ready = true;
 				const Bridge = global.PrintAppClient.OptionsBridge;
 
-				if (this.hasDesign && typeof this.el.registerProducer === 'function') {
+				//	A product personalised only after checkout offers no editor here
+				if (this.hasDesign && this.client?.personaliseTiming?.() !== 'after_order' && typeof this.el.registerProducer === 'function') {
 					this.offer();
 					//	The widget only reports the customer's intent — opening the
 					//	editor is ours to do.
@@ -1960,7 +2011,7 @@
 					this.hold(this.lang.open_to_price || 'Open your design to update the price');
 					return;
 				}
-				if (!this.client?.model?.env?.settings?.forceCustomization) return;
+				if (!this.client?.requiresDesign?.()) return;
 				if (!this.hasDesign) return;
 
 				if (this.client.model.state.mode === 'new-project') {
