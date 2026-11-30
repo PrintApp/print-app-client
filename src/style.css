@@ -352,6 +352,12 @@
     }
 }
 
+/* The store is still taking the design: the cart button waits (holdCartWhileSaving). */
+.printapp-saving {
+    opacity: .6;
+    cursor: progress !important;
+}
+
 /* Auto add-to-cart could not finish: the note beside the cart button. */
 .printapp-cart-note {
     margin: .5rem 0;

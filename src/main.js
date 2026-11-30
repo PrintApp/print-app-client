@@ -654,25 +654,116 @@
 				this.model.ui.cartButtonStyle = null;
 			}
 			/**
-			 * "Add to cart on save" (the design's addToCartOnSave setting):
-			 * the editor marks the save addToCart, and the store's own
-			 * add-to-cart is pressed for the customer once every app:saved
-			 * handler has settled — those are the adapters writing the
-			 * project into the cart form or posting it to the store's
-			 * backend. A failed handler means the cart line would go in
-			 * without its design, so the customer finishes by hand instead.
+			 * The editor has the design, but the adapters are still handing it
+			 * to the store: WordPress posts it to admin-ajax.php, five seconds
+			 * on a slow host. A cart press in that window added the line
+			 * WITHOUT the design, and the page the press loads cancelled the
+			 * handover, so the design never reached the store at all (INKIORE
+			 * #328, 2026-11-30: a phone shopper pressed Add to cart straight
+			 * after Submit; the order went through and nothing went to print).
+			 *
+			 * So the cart button waits while that work runs: marked busy, with
+			 * a note, and a press is held rather than lost. Once the store has
+			 * the design, a held press is made for the customer
+			 * (addToCartWhenSettled). A handover that fails or stalls is said
+			 * beside the button, and nothing is added without the design.
+			 *
+			 * Resolves { ok, pressed } once the button is free again.
 			 */
-			async addToCartWhenSettled(adapterWork, data) {
+			holdCartWhileSaving(work) {
+				const pending = (work || []).filter(result => result && typeof result.then === 'function');
+				if (!pending.length) return Promise.resolve({ ok: true, pressed: false });
+
+				const lang = this.model.env.language || {},
+					button = this.findCartButton(),
+					hold = { pressed: false, button, form: button?.form || button?.closest?.('form') || null };
+				this.model.act.cartHold = hold;
+				this.listenForCartPress();
+				if (button) {
+					hold.ariaDisabled = button.getAttribute('aria-disabled');
+					button.setAttribute('aria-disabled', 'true');
+					button.classList.add('printapp-saving');
+				}
+				this.showCartNote(lang.add_to_cart_saving || 'Saving your design…', button);
+
+				//	A store backend that never answers must not hold the button
+				//	for good: past the cap it is released, and the customer told.
+				return Promise.race([
+					Promise.allSettled(pending).then(results => results.every(result => result.status === 'fulfilled') ? 'ok' : 'failed'),
+					new Promise(resolve => setTimeout(() => resolve('stalled'), global.PrintAppClient.ADD_TO_CART_WAIT_MS)),
+				]).then(outcome => {
+					const ok = outcome === 'ok';
+					//	A later save took the button over; it releases it.
+					if (this.model.act.cartHold !== hold) return { ok, pressed: false };
+					this.model.act.cartHold = null;
+					if (button) {
+						if (hold.ariaDisabled === null) button.removeAttribute('aria-disabled');
+						else button.setAttribute('aria-disabled', hold.ariaDisabled);
+						button.classList.remove('printapp-saving');
+					}
+					if (ok) document.getElementById('printapp-cart-note')?.remove();
+					else this.showCartNote(outcome === 'failed'
+						? (lang.add_to_cart_save_failed || 'Your design could not be added to the cart. Open the designer and submit it again, then press Add to Cart.')
+						: (lang.add_to_cart_save_slow || 'Your design is taking longer than usual to save. Wait a moment, then press Add to Cart.'),
+						this.findCartButton(), { scroll: hold.pressed });
+					return { ok, pressed: hold.pressed };
+				});
+			}
+			/**
+			 * One capture listener for the page's life: during a hold it
+			 * stops the customer's cart press before the theme sees it (an
+			 * AJAX add hangs off the button's click, a classic add is the
+			 * form's submit) and remembers it.
+			 */
+			listenForCartPress() {
+				if (this.model.act.cartPressWatched) return;
+				this.model.act.cartPressWatched = true;
+				const stop = event => {
+					const hold = this.model.act.cartHold;
+					if (!hold || !this.isCartPress(event, hold)) return;
+					event.preventDefault();
+					event.stopImmediatePropagation();
+					if (hold.pressed) return;
+					hold.pressed = true;
+					const lang = this.model.env.language || {};
+					this.showCartNote(lang.add_to_cart_saving_pressed || 'Saving your design… It goes in your cart in a moment.', hold.button);
+				};
+				window.addEventListener('click', stop, true);
+				window.addEventListener('submit', stop, true);
+			}
+			/**
+			 * The cart button itself (or the Print Options widget's), or the
+			 * cart form being sent, e.g. by Enter in the quantity box. Not the
+			 * designer's own buttons, which sit inside the same form.
+			 */
+			isCartPress(event, hold) {
+				const current = this.findCartButton();
+				if (event.type === 'submit') {
+					const form = event.target;
+					return !!form && (form === hold.form || (!!current && form.contains?.(current)));
+				}
+				const selector = this.model.env?.settings?.cartButtonSelector || global.PrintAppClient.SELECTORS.cartButton,
+					own = this.model.ui.base;
+				for (const el of (event.composedPath?.() || [event.target])) {
+					if (!(el instanceof Element)) continue;
+					if (own && own.contains(el)) return false;
+					if (el === current || el === hold.button) return true;
+					try { if (el.matches(selector)) return true; } catch (e) { /* a merchant selector the browser can't parse */ }
+				}
+				return false;
+			}
+			/**
+			 * After the handover: the press held during it, or "Add to cart on
+			 * save" (the design's addToCartOnSave setting, where the editor
+			 * marks the save addToCart), is made for the customer, once the
+			 * store has the design. A failed or stalled handover was already
+			 * said beside the button, and adds nothing.
+			 */
+			async addToCartWhenSettled(saving, data) {
 				try {
-					//	A store backend that never answers must not leave the
-					//	customer waiting on nothing: past the cap, they finish
-					//	by hand.
-					const capped = await Promise.race([
-						Promise.allSettled(adapterWork || []),
-						new Promise(resolve => setTimeout(() => resolve(null), global.PrintAppClient.ADD_TO_CART_WAIT_MS)),
-					]);
-					if (!capped || capped.some(result => result.status === 'rejected')) return this.askManualAdd();
-					await this.autoAddToCart(data);
+					const { ok, pressed } = await saving;
+					if (!ok || data?.saveForLater) return;
+					if (pressed || data?.addToCart) await this.autoAddToCart(data);
 				} catch (e) {
 					console.error(e);
 				}
@@ -763,19 +854,24 @@
 			 * widget itself when the button sits in its shadow root.
 			 */
 			askManualAdd(button = this.findCartButton()) {
+				const note = this.showCartNote(this.model.env.language?.add_to_cart_manual || 'Your design is saved. Press Add to Cart to finish your order.', button, { scroll: true });
+				if (note) button?.addEventListener('click', () => note.remove(), { once: true });
+			}
+			/** One note beside the cart button at a time; the latest replaces it. */
+			showCartNote(text, button = this.findCartButton(), { scroll = false } = {}) {
 				const inShadow = typeof ShadowRoot !== 'undefined' && button?.getRootNode?.() instanceof ShadowRoot,
 					anchor = inShadow ? this.options?.el : button;
-				if (!anchor) return;
-				anchor.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+				if (!anchor) return null;
+				if (scroll) anchor.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
 
 				document.getElementById('printapp-cart-note')?.remove();
 				const note = document.createElement('p');
 				note.id = 'printapp-cart-note';
 				note.className = 'printapp-cart-note';
 				note.setAttribute('role', 'status');
-				note.textContent = this.model.env.language?.add_to_cart_manual || 'Your design is saved. Press Add to Cart to finish your order.';
+				note.textContent = text;
 				anchor.insertAdjacentElement('afterend', note);
-				button?.addEventListener('click', () => note.remove(), { once: true });
+				return note;
 			}
 
 			close() {
@@ -1200,7 +1296,8 @@
 								message.data.mode = 'edit-project';
 
 							this.saved(message.data);
-							const adapterWork = this.fire(message.event, message.data, true);
+							const adapterWork = this.fire(message.event, message.data, true),
+								saving = this.holdCartWhileSaving(adapterWork);
 							// MINI display: the frame IS the product visual —
 							// collapsing it on save left a blank gallery (the
 							// mini mount replaced its contents, so there is no
@@ -1215,8 +1312,7 @@
 							this.handleCartBtn();
 							this.tellFilecheck();
 							this.options?.onDesignSaved(message.data);
-							if (message.data?.addToCart && !message.data.saveForLater)
-								this.addToCartWhenSettled(adapterWork, message.data);
+							this.addToCartWhenSettled(saving, message.data);
 						break;
 						case 'app:design:failed':
 							this.staleProject(message.data);
@@ -1496,10 +1592,11 @@
 			}
 
 			/**
-			 * Returns what the handlers returned. app:saved waits on these
-			 * before an auto add-to-cart, so a handler that does async work
-			 * (posting the project to the store's backend, say) MUST return
-			 * its promise — fire-and-forget work races the cart click.
+			 * Returns what the handlers returned. app:saved holds the cart
+			 * button on these (holdCartWhileSaving), so a handler that does
+			 * async work (posting the project to the store's backend, say)
+			 * MUST return its promise — fire-and-forget work races the cart
+			 * click — and must reject when the store did not take it.
 			 */
 			fire (type, data, fromFrame) {
 				let handlers = this.handlers[type], i, len, invoked,

@@ -30,6 +30,12 @@ class PrintAppWordpress extends PrintAppClient {
             'product_id': this.params.product?.id || event.data.productId
         };
         const response = await this.post('print_app_save_project', data);
+        // A refusal comes back as HTTP 200 with success: false (wp_send_json_error).
+        // The cart button is held until this settles (holdCartWhileSaving), and a
+        // resolved save releases the customer's press, so a refusal must reject:
+        // the line would go in without the design.
+        if (response?.success === false && !event.data.saveForLater)
+            throw new Error(`The store did not save the design: ${JSON.stringify(response.data)}`);
         // Save for later ends on the store's My Account page, where the saved
         // design is listed. The plugin sends its URL (accountUrl, from
         // wc_get_page_permalink): the slug follows the site language and can
