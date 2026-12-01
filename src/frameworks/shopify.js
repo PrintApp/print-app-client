@@ -204,6 +204,9 @@ if (typeof this.PrintAppShopify === 'undefined') {
                 artwork: this.model.designData?.artwork,
                 settings: this.model.designData?.settings,
                 language: this.model.designData?.language,
+                // Personalise after checkout: init sends it only when it isn't
+                // 'checkout' (printapp-api carts/init); main.js reads it from env.
+                personaliseTiming: this.model.designData?.personaliseTiming,
                 projectId: currentValue.projectId,
                 previews: currentValue.previews,
                 // The remembered save's billable facts (gang sheet film length,
