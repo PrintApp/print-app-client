@@ -2037,10 +2037,19 @@
 
 				//	The billable canvas: this visit's save, else the remembered one
 				//	(a reloaded or resumed page, before the editor saves again).
-				const canvas = (this.canvas?.w && this.canvas?.h) ? this.canvas
+				//	`false`: this visit's save measured nothing printed (a printed-area
+				//	design emptied again), so no canvas - not the remembered one.
+				const canvas = this.canvas === false ? null
+					: (this.canvas?.w && this.canvas?.h) ? this.canvas
 					: (session.canvas?.w && session.canvas?.h) ? session.canvas : null;
 				if (canvas) {
 					record.canvas = { w: canvas.w, h: canvas.h, unit: canvas.unit || 'mm' };
+					//	The separate prints (a printed-area connector's sides or elements),
+					//	which Print Options' per-element rules price one by one.
+					if (Array.isArray(canvas.elements) && canvas.elements.length) {
+						record.canvas.elements = canvas.elements.slice(0, 500)
+							.map((e) => ({ w: Number(e.w) || 0, h: Number(e.h) || 0 }));
+					}
 				}
 				const items = this.items
 					|| (Array.isArray(session.items) && session.items.length ? session.items : null);
@@ -2133,6 +2142,11 @@
 				//	perArea pricing.
 				if (data?.canvas?.w && data?.canvas?.h) {
 					this.canvas = { w: data.canvas.w, h: data.canvas.h, unit: data.canvas.unit || 'mm' };
+					if (Array.isArray(data.canvas.elements)) this.canvas.elements = data.canvas.elements;
+				} else if (data?.canvas) {
+					//	A measured design with nothing printed (an empty canvas): it
+					//	prices as blank, not at an earlier save's size.
+					this.canvas = false;
 				}
 				//	Transfers by size: the per-design breakdown (display /
 				//	production ticket only - it rides record.raw, never priced).
