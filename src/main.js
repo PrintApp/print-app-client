@@ -1921,6 +1921,7 @@
 				if (this.ready) return;
 				this.ready = true;
 				const Bridge = global.PrintAppClient.OptionsBridge;
+				this.hiddenFields = this.el?.state?.hidden || [];
 
 				//	A product personalised only after checkout offers no editor here
 				if (this.hasDesign && this.client?.personaliseTiming?.() !== 'after_order' && typeof this.el.registerProducer === 'function') {
@@ -2245,7 +2246,13 @@
 
 			/** The widget's answer for a field, in the envelope the editor expects. */
 			read(field, axis) {
-				const value = this.el?.state?.selections?.[field.id];
+				const state = this.el?.state;
+				//	A field its conditions hide keeps its last answer, but that
+				//	answer is not part of the order: read it as unanswered. A
+				//	second print zone shown only for "2 positions" must not keep
+				//	its page in the designer once the customer is back on one
+				//	(aloyregalos.es, 2026-12-09). Older widgets don't report it.
+				const value = state?.hidden?.includes(field.id) ? undefined : state?.selections?.[field.id];
 
 				//	A count per option (a size run): what a quantity connector
 				//	means is the job's total, not the map of counts per size.
@@ -2365,9 +2372,16 @@
 				//	by our own quantity/dimension write is exactly what the
 				//	editor's summary is waiting for.
 				this.notifyPrice('change');
+				const changed = detail.changed || [];
+				//	A field turned on or off by its conditions reads differently
+				//	(see read) even though its stored answer did not move. Kept
+				//	current through our own writes too.
+				const before = this.hiddenFields || [];
+				const after = Array.isArray(detail.hidden) ? detail.hidden : [];
+				this.hiddenFields = after;
+				const flipped = id => changed.includes('hidden') && before.includes(id) !== after.includes(id);
 				if (detail.source === global.PrintAppClient.OptionsBridge.SOURCE) return;
 
-				const changed = detail.changed || [];
 				//	The artwork card's Remove: the widget emptied the slot we
 				//	filled, and nothing told us — the client stayed in
 				//	edit-project with the old session, so the next click
@@ -2395,7 +2409,7 @@
 					return;
 				}
 				this.bound.forEach(entry => {
-					if (!changed.includes(`selections.${entry.fieldId}`)) return;
+					if (!changed.includes(`selections.${entry.fieldId}`) && !flipped(entry.fieldId)) return;
 					this.send(entry, 'change');
 				});
 			}
