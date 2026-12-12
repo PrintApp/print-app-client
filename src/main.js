@@ -1960,10 +1960,17 @@
 				const Bridge = global.PrintAppClient.OptionsBridge;
 				if (!this.el || typeof this.el.registerProducer !== 'function') return;
 				const resuming = this.client?.model?.state?.mode === 'edit-project';
-				this.el.registerProducer(Bridge.SOURCE, {
-					label: resuming
+				//	A Photo prints product is an upload of photos, not a design to
+				//	personalise: "Customize your Design" reads wrong on it.
+				const label = this.isPhotoPrints()
+					? (resuming
+						? (this.lang.photos_resume || 'Edit your prints')
+						: (this.lang.photos_add || 'Add your photos'))
+					: (resuming
 						? (this.lang.resume || 'Resume Design')
-						: (this.lang.customize || 'Personalise Design'),
+						: (this.lang.customize || 'Personalise Design'));
+				this.el.registerProducer(Bridge.SOURCE, {
+					label,
 					description: this.lang.customize_hint || undefined
 				});
 			}
@@ -1998,6 +2005,7 @@
 				this.lastPrice = undefined;
 				this.items = null;
 				this.records = null;
+				this.summary = null;
 				this.canvas = null;
 				this.ready = false;
 				this.el = null;
@@ -2025,10 +2033,13 @@
 				const record = {
 					fileId,
 					source: Bridge.SOURCE,
-					//	No English fallback: the configurator labels a nameless design
-					//	itself, in the storefront's language ("Ihre Gestaltung" in a
-					//	German shop). A language pack entry still wins when present.
-					fileName: this.lang.your_design || undefined
+					//	What the editor called the order (Photo prints: "8 prints:
+					//	8 × 6×4"), shown in the file field and on the cart line.
+					//	Otherwise no English fallback: the configurator labels a
+					//	nameless design itself, in the storefront's language ("Ihre
+					//	Gestaltung" in a German shop). A language pack entry still
+					//	wins over that.
+					fileName: this.summary || this.lang.your_design || undefined
 				};
 
 				//	One preview per page, so the preview count IS the page count.
@@ -2070,6 +2081,7 @@
 
 			clearDesign() {
 				this.published = false;
+				this.summary = null;
 				if (typeof this.el?.setFile !== 'function') return;
 				this.el.setFile(null, { source: global.PrintAppClient.OptionsBridge.SOURCE });
 			}
@@ -2099,6 +2111,13 @@
 				const env = model.env || {};
 				const ids = [env.designId, ...(env.designList || []).map(d => d?.id ?? d)];
 				return ids.some(id => typeof id === 'string' && id.startsWith('design_gang_'));
+			}
+
+			/** Does this product open a Photo prints design (prefix design_photo_)? */
+			isPhotoPrints() {
+				const env = this.client?.model?.env || {};
+				const ids = [env.designId, ...(env.designList || []).map(d => d?.id ?? d)];
+				return ids.some(id => typeof id === 'string' && id.startsWith('design_photo_'));
 			}
 
 			/**
@@ -2157,6 +2176,9 @@
 				//	and the quantity are linked; this is for display and the
 				//	production ticket (record.raw), never priced.
 				this.records = Number.isFinite(data?.records) && data.records > 0 ? data.records : null;
+				//	A design type's own one-line description of the order.
+				this.summary = typeof data?.summary === 'string' && data.summary.trim()
+					? data.summary.trim().slice(0, 200) : null;
 				this.publishDesign();
 				this.release();
 				this.applyForceCustomization();
