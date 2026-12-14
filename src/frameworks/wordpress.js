@@ -29,7 +29,10 @@ class PrintAppWordpress extends PrintAppClient {
             'value': JSON.stringify(event.data),
             'product_id': this.params.product?.id || event.data.productId
         };
-        const response = await this.post('print_app_save_project', data);
+        // The design reaches the cart only through this post: a phone on a weak
+        // connection can drop it, so a failed attempt is tried again (Add to cart
+        // stays held meanwhile). A refusal from the store is final.
+        const response = await this.postWithRetry('print_app_save_project', data);
         // A refusal comes back as HTTP 200 with success: false (wp_send_json_error).
         // The cart button is held until this settles (holdCartWhileSaving), and a
         // resolved save releases the customer's press, so a refusal must reject:
@@ -46,6 +49,21 @@ class PrintAppWordpress extends PrintAppClient {
         if (event.data.saveForLater)
             window.location.href = this.params?.accountUrl || window.printAppParams?.accountUrl || '/my-account/';
         return response;
+    }
+
+    /** post(), tried up to `attempts` times while the request itself fails (network
+     *  error, HTTP error). An answer from the store, even a refusal, is returned. */
+    async postWithRetry(action, data, attempts = 3) {
+        let lastError;
+        for (let attempt = 1; attempt <= attempts; attempt++) {
+            try {
+                return await this.post(action, data);
+            } catch (error) {
+                lastError = error;
+                if (attempt < attempts) await new Promise(resolve => setTimeout(resolve, 1500 * attempt));
+            }
+        }
+        throw lastError;
     }
 
     async post(action, data) {
@@ -67,6 +85,9 @@ class PrintAppWordpress extends PrintAppClient {
                 },
                 body: formData.toString(),
             };
+            // keepalive lets the post finish if the page is left meanwhile; browsers
+            // cap a keepalive body at 64 KB, so a bigger design posts without it.
+            if (new TextEncoder().encode(options.body).length < 60000) options.keepalive = true;
             const response = await fetch(window.printAppParams.wp_ajax_url, options);
             if (!response.ok) throw new Error(`HTTP error! Status: ${response.status}`);
             
