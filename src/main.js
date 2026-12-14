@@ -16,8 +16,14 @@
 				frameDomain: 'https://editor.print.app',
 			};
 
-			/** Auto add-to-cart: how long the adapters' save work may take. */
+			/** Add to cart waits for the adapters' save work: past this the note says it is still saving. */
 			static ADD_TO_CART_WAIT_MS = 15000;
+			/** ...and past this the button is released. A phone on a weak connection
+			 *  (an in-app browser on mobile data) can take far longer than 15 s to
+			 *  post a design to the store; releasing at 15 s let the customer press
+			 *  Add to cart, the page that press loads cancelled the post, and the
+			 *  line went in without the design (Pomelo Création, order #72778). */
+			static ADD_TO_CART_GIVE_UP_MS = 90000;
 
 			/** Boot watchdog: how long each handshake step may stay silent before the console says so. */
 			static BOOT_WARN_MS = 10000;
@@ -688,10 +694,22 @@
 
 				//	A store backend that never answers must not hold the button
 				//	for good: past the cap it is released, and the customer told.
+				const settled = Promise.allSettled(pending).then(results => results.every(result => result.status === 'fulfilled') ? 'ok' : 'failed'),
+					waitMs = global.PrintAppClient.ADD_TO_CART_WAIT_MS,
+					giveUpMs = Math.max(waitMs, global.PrintAppClient.ADD_TO_CART_GIVE_UP_MS);
 				return Promise.race([
-					Promise.allSettled(pending).then(results => results.every(result => result.status === 'fulfilled') ? 'ok' : 'failed'),
-					new Promise(resolve => setTimeout(() => resolve('stalled'), global.PrintAppClient.ADD_TO_CART_WAIT_MS)),
-				]).then(outcome => {
+					settled,
+					new Promise(resolve => setTimeout(() => resolve('slow'), waitMs)),
+				]).then(first => {
+					if (first !== 'slow') return first;
+					//	Still going: keep holding (a press now is held, not lost), and say so.
+					if (this.model.act.cartHold === hold)
+						this.showCartNote(lang.add_to_cart_saving_long || 'Still saving your design… Keep this page open, it goes in your cart in a moment.', button);
+					return Promise.race([
+						settled,
+						new Promise(resolve => setTimeout(() => resolve('stalled'), giveUpMs - waitMs)),
+					]);
+				}).then(outcome => {
 					const ok = outcome === 'ok';
 					//	A later save took the button over; it releases it.
 					if (this.model.act.cartHold !== hold) return { ok, pressed: false };
