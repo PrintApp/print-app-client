@@ -257,7 +257,8 @@ if (typeof this.PrintAppShopify === 'undefined') {
          *
          * Dawn-based themes render that product in two forms: the Shop Pay
          * installments banner sits in its own /cart/add form, above the real
-         * one and with no add button. Where the banner shows (US visitors) it
+         * one and with no add button. Where the banner shows (it depends on
+         * the store and the visitor's country) it
          * is a visible form too, and hanging our inputs there left the design
          * out of the cart line (support case, dualdi.com, 2026-12-22). So a
          * form that can add to the cart wins over one that can't.
