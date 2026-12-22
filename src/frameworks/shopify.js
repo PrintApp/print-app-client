@@ -254,14 +254,24 @@ if (typeof this.PrintAppShopify === 'undefined') {
          * recommendations or "recently viewed" grid placed earlier in the
          * document; otherwise (and when no form carries the page's product
          * id) the first visible cart form, as before.
+         *
+         * Dawn-based themes render that product in two forms: the Shop Pay
+         * installments banner sits in its own /cart/add form, above the real
+         * one and with no add button. Where the banner shows (it depends on
+         * the store and the visitor's country) it
+         * is a visible form too, and hanging our inputs there left the design
+         * out of the cart line (support case, dualdi.com, 2026-12-22). So a
+         * form that can add to the cart wins over one that can't.
          */
         findCartForm() {
             const pageProductId = this.model.productPage && window.__st?.rid ? String(window.__st.rid) : '';
             if (pageProductId) {
                 const own = Array.from(document.querySelectorAll(window.PrintAppShopify.SELECTORS.cartForm))
                     .filter(form => form.querySelector('input[name="product-id"]')?.value === pageProductId && form.offsetParent);
-                const visible = own.find(form => form.offsetWidth > 0 && form.offsetHeight > 0) || own[0];
-                if (visible) return visible;
+                const visible = own.filter(form => form.offsetWidth > 0 && form.offsetHeight > 0);
+                const form = visible.find(form => window.PrintAppShopify.canAddToCart(form)) || visible[0]
+                    || own.find(form => window.PrintAppShopify.canAddToCart(form)) || own[0];
+                if (form) return form;
                 // No form for this product, but Print Options sells it: some
                 // other form on the page (a recommendations quick-add) would
                 // hang the editor on the wrong product.
@@ -504,6 +514,12 @@ if (typeof this.PrintAppShopify === 'undefined') {
             wrap.appendChild(button);
             form.insertAdjacentElement('afterbegin', wrap);
             form.dataset.paCardShown = '1';
+        }
+
+        /** Does the form hold an add-to-cart control (a `form` attribute counts)? Our own buttons don't. */
+        static canAddToCart(form) {
+            return Array.from(form.elements)
+                .some(el => (el.name === 'add' || el.type === 'submit') && !el.closest('#pa-buttons'));
         }
 
         /** Distinct product ids among the page's cart forms. More than one means a grid. */
