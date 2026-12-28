@@ -247,6 +247,7 @@
 				//	never stops a sale.
 				this.handleCartBtn();
 				this.watchFilecheck();
+				this.watchOptions();
 				this.fire('ui:created');
 			}
 			/**
@@ -297,6 +298,10 @@
 			setMainDiv() {
 				this.model.ui.base = document.querySelector(this.model.env.commandSelector || '#pa-buttons');
 			}
+
+			//	What each saved design was saved with (rememberOptions), newest last.
+			static SAVED_OPTIONS_KEY = 'printapp-saved-options';
+			static SAVED_OPTIONS_MAX = 30;
 
 			static DISPLAY_MODES = ['modal', 'inline', 'mini', 'dialog'];
 
@@ -742,7 +747,8 @@
 				this.model.act.cartPressWatched = true;
 				const stop = event => {
 					const hold = this.model.act.cartHold || this.miniSaveHold();
-					if (!hold || !this.isCartPress(event, hold)) return;
+					if (!hold) return this.stopForChangedOptions(event);
+					if (!this.isCartPress(event, hold)) return;
 					event.preventDefault();
 					event.stopImmediatePropagation();
 					if (hold.pressed) return;
@@ -753,6 +759,100 @@
 				};
 				window.addEventListener('click', stop, true);
 				window.addEventListener('submit', stop, true);
+			}
+			/**
+			 * DIALOG, FULL WINDOW and INLINE: the design is saved and the editor
+			 * closed, then the customer picks another size (or shape, or text) on
+			 * the product page. The price followed, the saved design did not: the
+			 * order said 5 x 5 and the print PDF was still 3 x 3.
+			 *
+			 * So what the design was saved with is remembered: the answers of the
+			 * options that decide what is printed (the editor marks their
+			 * connectors `reshapes`). A cart press with other answers opens the
+			 * designer, which takes them over, and once the customer saves, the
+			 * design goes in the cart without a second press.
+			 *
+			 * Kept in the browser too, per project: after a reload the page is back
+			 * on its default options while the design still has its own.
+			 */
+			rememberOptions(projectId) {
+				const selectors = this.model.act.reshapers;
+				if (!projectId || !selectors?.size) return;
+				const answers = {};
+				selectors.forEach(selector => {
+					const answer = this.optionAnswer(selector);
+					if (answer !== undefined) answers[selector] = answer;
+				});
+				const { SAVED_OPTIONS_KEY: key, SAVED_OPTIONS_MAX: max } = global.PrintAppClient;
+				this.model.act.savedOptions = { projectId, answers };
+				try {
+					const { [projectId]: _, ...others } = global.PrintAppClient.parse(window.localStorage.getItem(key)) || {};
+					window.localStorage.setItem(key, JSON.stringify(Object.fromEntries([...Object.entries(others).slice(1 - max), [projectId, answers]])));
+				} catch (e) { /* no storage: this page view still remembers */ }
+			}
+			savedOptions() {
+				const act = this.model.act, projectId = this.model.session?.projectId;
+				if (act.savedOptions?.projectId !== projectId) {
+					let answers;
+					try { answers = global.PrintAppClient.parse(window.localStorage.getItem(global.PrintAppClient.SAVED_OPTIONS_KEY))?.[projectId]; } catch (e) { /* no storage */ }
+					act.savedOptions = { projectId, answers: answers || {} };
+				}
+				return act.savedOptions.answers;
+			}
+			/** An option's answer now, as text; undefined when the page has no such option (yet). */
+			optionAnswer(selector) {
+				const Bridge = global.PrintAppClient.OptionsBridge;
+				if (Bridge.targets(selector)) {
+					const found = this.options?.ready && this.options.resolve(selector);
+					if (!found) return undefined;
+					const { value, unit } = this.options.read(found.field, found.axis);
+					return JSON.stringify([value ?? null, unit ?? null]);
+				}
+				let element;
+				try { element = global.PrintAppClient.deepQuery(selector); } catch (e) { /* a selector the browser can't parse */ }
+				if (!element) return undefined;
+				if (element.tagName === 'FIELDSET') element = element.querySelector('input:checked');
+				if (['checkbox', 'radio'].includes(element?.type)) return JSON.stringify([element.value, element.checked]);
+				return String((element && 'value' in element ? element.value : element?.textContent) ?? '').trim();
+			}
+			optionsChanged() {
+				if (this.model.env?.settings?.displayMode === 'mini' || this.model.act.editorDown || !this.designIn()) return false;
+				return Object.entries(this.savedOptions()).some(([selector, answer]) => {
+					const now = this.optionAnswer(selector);
+					return now !== undefined && now !== answer;
+				});
+			}
+			stopForChangedOptions(event) {
+				const button = this.findCartButton();
+				if (!this.isCartPress(event, { button, form: button?.form || button?.closest?.('form') || null }) || !this.optionsChanged()) return;
+				event.preventDefault();
+				event.stopImmediatePropagation();
+				const act = this.model.act;
+				if (act.recheck) return;
+				act.recheck = { told: false };
+				//	Open already (INLINE, on the page): the customer is on it.
+				if (!this.model.state.shown) this.showApp();
+				if (act.rendered) this.tellOptionsChanged();
+			}
+			/** Said inside the designer, once there is a design on the canvas to look at. */
+			tellOptionsChanged() {
+				const recheck = this.model.act.recheck;
+				if (!recheck || recheck.told) return;
+				recheck.told = true;
+				this.sendMsg('toast:show', {
+					theme: 'info', duration: 10,
+					message: this.model.env.language?.add_to_cart_options_changed || 'Your options changed after you saved. Check your design, then save it again to add it to the cart.',
+				});
+			}
+			watchOptions() {
+				const act = this.model.act;
+				if (act.optionsWatched || this.model.env.settings.displayMode === 'mini') return;
+				act.optionsWatched = true;
+				this.listenForCartPress();
+				this.on('content:loaded:rendered', () => {
+					act.rendered = true;
+					this.tellOptionsChanged();
+				});
 			}
 			/**
 			 * MINI: the designer is open on the page from the start, so there is
@@ -1016,6 +1116,8 @@
 					break;
 				}
 				this.model.state.shown = false;
+				//	Closed without saving: the next cart press asks again.
+				this.model.act.recheck = null;
 				this.setCommandPref();
 
 				//	Release the add-to-cart hold HERE, not in the app:closed
@@ -1389,9 +1491,12 @@
 						break;
 						case 'app:saved':
 							this.model.state.saved = true;
-							//	A MINI save made by the cart press goes on to the cart.
+							//	A save made for a cart press (MINI, or options changed since
+							//	the last save) goes on to the cart.
 							this.model.act.miniDirty = false;
-							if (this.endMiniSave(true) && message.data && !message.data.saveForLater) {
+							const recheck = this.model.act.recheck;
+							this.model.act.recheck = null;
+							if ((this.endMiniSave(true) || recheck) && message.data && !message.data.saveForLater) {
 								message.data.addToCart = true;
 								//	Their own press, not a repeat of ours: it always adds.
 								this.model.act.autoAdded?.delete(message.data.projectId);
@@ -1401,6 +1506,7 @@
 								message.data.mode = 'edit-project';
 
 							this.saved(message.data);
+							this.rememberOptions(message.data?.projectId);
 							const adapterWork = this.fire(message.event, message.data, true),
 								saving = this.holdCartWhileSaving(adapterWork);
 							// MINI display: the frame IS the product visual —
@@ -1451,6 +1557,8 @@
 							this.createControl(message.data)
 						break;
 						case 'element:listen':
+							if (message.data?.reshapes && message.data.selector)
+								(this.model.act.reshapers ??= new Set()).add(message.data.selector);
 							this.hookElement(message.data)
 						break;
 						case 'element:update':
