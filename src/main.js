@@ -463,12 +463,14 @@
 				let id = event?.target?.name,
 					item = this.model.ui.vue.items.find(i => i.id === id);
 
+				this.touchMini();
 				this.sendMsg('control:change', { eventType: 'change', data: item });
 			}
 			controlInput(event) {
 				let id = event?.target?.name,
 					item = this.model.ui.vue.items.find(i => i.id === id);
 
+				this.touchMini();
 				this.sendMsg('control:change', { eventType: 'input', data: item })
 			}
 			controlFocus(event) {
@@ -620,6 +622,8 @@
 			handleCartBtn() {
 				const button = this.model.ui.cartButton;
 				if (!this.requiresDesign() || !button) return;
+				//	MINI: a press on it saves the design first (watchMiniCart).
+				if (this.model.act.miniCart) return this.releaseCartBtn();
 				//	Filecheck's upload box owns Add to cart (watchFilecheck): it
 				//	opens it for a design or an upload, so hiding it here would
 				//	stop the shopper who uploads.
@@ -737,7 +741,7 @@
 				if (this.model.act.cartPressWatched) return;
 				this.model.act.cartPressWatched = true;
 				const stop = event => {
-					const hold = this.model.act.cartHold;
+					const hold = this.model.act.cartHold || this.miniSaveHold();
 					if (!hold || !this.isCartPress(event, hold)) return;
 					event.preventDefault();
 					event.stopImmediatePropagation();
@@ -745,9 +749,82 @@
 					hold.pressed = true;
 					const lang = this.model.env.language || {};
 					this.showCartNote(lang.add_to_cart_saving_pressed || 'Saving your design… It goes in your cart in a moment.', hold.button);
+					if (hold.mini) this.saveMiniForCart(hold);
 				};
 				window.addEventListener('click', stop, true);
 				window.addEventListener('submit', stop, true);
+			}
+			/**
+			 * MINI: the designer is open on the page from the start, so there is
+			 * no opening or closing it, and a shopper who fills in the fields and
+			 * goes straight to Add to cart has done all the page asked. The cart
+			 * button used to sit there held until they found "Preview & Save".
+			 *
+			 * Here the press does it for them: the editor saves the design as its
+			 * own buttons do (required fields checked, every page uploaded), and
+			 * once the store has it the press is made (addToCartWhenSettled). A
+			 * design changed after its last save is saved again first.
+			 *
+			 * Only once the design is on the canvas: until then the button stays
+			 * held as before.
+			 */
+			watchMiniCart() {
+				const act = this.model.act;
+				if (act.miniWatched || this.model.env.settings.displayMode !== 'mini') return;
+				act.miniWatched = true;
+				this.listenForCartPress();
+				this.on('content:loaded:rendered', () => {
+					if (act.miniCart) return;
+					act.miniCart = true;
+					act.miniDirty = !this.designIn();
+					this.releaseCartBtn();
+					this.options?.release();
+					//	A gang sheet of unknown length still waits for its save.
+					this.options?.applyForceCustomization();
+				});
+				//	The editor shows the finished piece before it saves: the press
+				//	stands for both of its buttons.
+				this.on('modes:preview:on', () => {
+					if (act.miniSave) this.sendMsg('preview:submit');
+				});
+				this.on('modes:preview:off', () => this.touchMini());
+				//	A required field is empty, or the save failed: the editor has
+				//	said which, and nothing is submitted.
+				this.on('toast:show', ({ data }) => {
+					if (act.miniSave && ['warn', 'danger', 'error'].includes(data?.theme)) this.endMiniSave(false);
+				});
+			}
+			/** The customer changed the design, or an option it follows, since it was saved. */
+			touchMini() {
+				if (this.model.act.miniCart) this.model.act.miniDirty = true;
+			}
+			/** What a cart press runs into while the MINI design is not saved. */
+			miniSaveHold() {
+				const act = this.model.act;
+				if (act.miniSave) return act.miniSave;
+				if (!act.miniCart || !act.miniDirty || act.editorDown) return null;
+				const button = this.findCartButton();
+				return { mini: true, pressed: false, button, form: button?.form || button?.closest?.('form') || null };
+			}
+			saveMiniForCart(hold) {
+				this.model.act.miniSave = hold;
+				hold.button?.classList.add('printapp-saving');
+				hold.timer = setTimeout(() => this.endMiniSave(false), global.PrintAppClient.ADD_TO_CART_GIVE_UP_MS);
+				this.sendMsg('preview:submit');
+			}
+			/** ok: the save arrived. Otherwise back to the design, with the reason beside the button. */
+			endMiniSave(ok) {
+				const hold = this.model.act.miniSave;
+				if (!hold) return false;
+				this.model.act.miniSave = null;
+				clearTimeout(hold.timer);
+				hold.button?.classList.remove('printapp-saving');
+				document.getElementById('printapp-cart-note')?.remove();
+				if (ok) return true;
+				this.sendMsg('preview:cancel');
+				const lang = this.model.env.language || {};
+				this.showCartNote(lang.add_to_cart_check_design || 'Your design is not saved yet. Check the message in the designer, then press Add to Cart again.', hold.button);
+				return false;
 			}
 			/**
 			 * The cart button itself (or the Print Options widget's), or the
@@ -1259,7 +1336,10 @@
 
 			validationComplete() {
 				this.handleCartBtn()
-				if (this.model.env.settings.displayMode === 'mini') this.showApp();
+				if (this.model.env.settings.displayMode === 'mini') {
+					this.showApp();
+					this.watchMiniCart();
+				}
 			}
 
 			sendMsg(event, data, handle) {
@@ -1309,6 +1389,13 @@
 						break;
 						case 'app:saved':
 							this.model.state.saved = true;
+							//	A MINI save made by the cart press goes on to the cart.
+							this.model.act.miniDirty = false;
+							if (this.endMiniSave(true) && message.data && !message.data.saveForLater) {
+								message.data.addToCart = true;
+								//	Their own press, not a repeat of ours: it always adds.
+								this.model.act.autoAdded?.delete(message.data.projectId);
+							}
 
 							if (message.data && message.data.mode && !message.data.mode.includes('artwork'))
 								message.data.mode = 'edit-project';
@@ -1491,6 +1578,7 @@
 				if (!['SELECT', 'INPUT', 'FIELDSET', 'BUTTON', 'TEXTAREA'].includes(element.tagName)) {
 					const observer = new MutationObserver(() => {
 						if (this.model.state._pauseDispatch) return;
+						this.touchMini();
 						this.sendMsg(data.callbackEvent, {
 							selector: data.selector,
 							...elementValues(element),
@@ -1517,6 +1605,7 @@
 						if (!target || target.tagName !== 'INPUT' || target.type !== 'radio') return;
 						if (target.name !== element.name || !target.checked) return;
 						if (this.model.state._pauseDispatch) return;
+						this.touchMini();
 						this.sendMsg(data.callbackEvent, {
 							selector: data.selector,
 							...elementValues(target),
@@ -1547,6 +1636,7 @@
 					//	the element as the page has it now, or something inside it
 					if (!current || (evt.target !== current && !current.contains(evt.target))) return;
 
+					this.touchMini();
 					this.sendMsg(data.callbackEvent, {
 						selector: data.selector,
 						...elementValues(evt.target),
@@ -2157,6 +2247,8 @@
 				}
 				if (!this.client?.requiresDesign?.()) return;
 				if (!this.hasDesign) return;
+				//	MINI: a press on the cart button saves the design first.
+				if (this.client.model.act.miniCart) return this.release();
 
 				if (this.client.model.state.mode === 'new-project') {
 					this.hold(this.lang.customize_required || this.lang.customize || 'Personalise your design to continue');
@@ -2168,7 +2260,7 @@
 			/* Lifecycle hooks, called by the client ------------------------- */
 
 			onEditorOpened() {
-				if (!this.ready) return;
+				if (!this.ready || this.client?.model?.act?.miniCart) return;
 				this.hold(this.lang.finish_design || 'Finish your design');
 			}
 
@@ -2390,6 +2482,7 @@
 			send(entry, eventType) {
 				const found = this.resolve(entry.selector);
 				if (!found) return;
+				if (eventType !== 'init') this.client.touchMini();
 				this.client.sendMsg(entry.callbackEvent, {
 					selector: entry.selector,
 					...this.read(found.field, entry.axis),
