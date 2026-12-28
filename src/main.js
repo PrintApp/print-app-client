@@ -247,7 +247,9 @@
 				//	never stops a sale.
 				this.handleCartBtn();
 				this.watchFilecheck();
-				this.watchOptions();
+				//	From the start, not from validation: a reloaded page can be on
+				//	other options than its saved design before the editor is up.
+				if (this.model.env.settings.displayMode !== 'mini') this.listenForCartPress();
 				this.fire('ui:created');
 			}
 			/**
@@ -844,11 +846,11 @@
 					message: this.model.env.language?.add_to_cart_options_changed || 'Your options changed after you saved. Check your design, then save it again to add it to the cart.',
 				});
 			}
-			watchOptions() {
+			/** Once the editor has validated: a listener added before that never reaches it. */
+			watchRendered() {
 				const act = this.model.act;
-				if (act.optionsWatched || this.model.env.settings.displayMode === 'mini') return;
-				act.optionsWatched = true;
-				this.listenForCartPress();
+				if (act.renderedWatched || this.model.env.settings.displayMode === 'mini') return;
+				act.renderedWatched = true;
 				this.on('content:loaded:rendered', () => {
 					act.rendered = true;
 					this.tellOptionsChanged();
@@ -1442,6 +1444,7 @@
 					this.showApp();
 					this.watchMiniCart();
 				}
+				this.watchRendered();
 			}
 
 			sendMsg(event, data, handle) {
