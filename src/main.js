@@ -2679,6 +2679,7 @@
 			update(data) {
 				if (!this.ready || typeof this.el?.setSelection !== 'function') return;
 				const Bridge = global.PrintAppClient.OptionsBridge;
+				if (data.selector === Bridge.PREFIX + 'page-size') return this.updateSize(data);
 				const found = this.resolve(data.selector);
 				if (!found) return;
 
@@ -2739,6 +2740,57 @@
 						//	file fields are answered by producers, never written to.
 						return;
 				}
+			}
+
+			/**
+			 * The design's own size, both sides at once (`po:page-size`): a sticker
+			 * is saved at the size of its artwork, so 3 x 3 becomes 3 x 2. The size
+			 * choice that is exactly that size, else the custom size with these
+			 * numbers. A size list keeps its dimensions field hidden behind one of
+			 * its choices ("Custom"), so that choice is made first.
+			 */
+			updateSize(data) {
+				const Bridge = global.PrintAppClient.OptionsBridge;
+				const w = Number(data.value?.w), h = Number(data.value?.h);
+				if (!(w > 0) || !(h > 0)) return;
+				const write = (field, value) => this.el.setSelection(field.id, value, { source: Bridge.SOURCE });
+				const answer = field => this.el.state?.selections?.[field.id];
+				const list = this.fields();
+				const dims = list.find(f => f.type === 'dimensions');
+				const sizes = list.find(f => f.role === 'size' && Array.isArray(f.options));
+				const unit = (dims && (answer(dims)?.unit || dims.defaultUnit)) || data.unit;
+				const width = Bridge.convert(w, data.unit, unit), height = Bridge.convert(h, data.unit, unit);
+
+				const same = (sizes?.options || []).find(option => {
+					const size = Bridge.sizeOf(option.label) || Bridge.sizeOf(option.id);
+					return size && Math.abs(size.w - width) < 0.02 && Math.abs(size.h - height) < 0.02;
+				});
+				if (same) return write(sizes, same.id);
+				if (!dims) return;
+
+				if (sizes) {
+					const custom = Bridge.choiceShowing(dims, sizes);
+					if (custom && answer(sizes) !== custom) write(sizes, custom);
+				}
+				//	A sticker trimmed below the smallest size sold is priced at that size.
+				const held = (side, min, max) => Math.min(Number(max) || Infinity, Math.max(Number(min) || 0, side));
+				write(dims, { w: held(width, dims.minW, dims.maxW), h: held(height, dims.minH, dims.maxH), unit });
+			}
+
+			/** The size a choice is named after ("3 x 2 in", "3x2"), or null. */
+			static sizeOf(text) {
+				const found = /(\d+(?:[.,]\d+)?)\s*(?:["″'′]|in|cm|mm|ft)?\s*[x×]\s*(\d+(?:[.,]\d+)?)/i.exec(String(text ?? ''));
+				return found ? { w: Number(found[1].replace(',', '.')), h: Number(found[2].replace(',', '.')) } : null;
+			}
+
+			/** The choice of `sizes` that shows the `dims` field, or null. */
+			static choiceShowing(dims, sizes) {
+				const rules = rule => Array.isArray(rule) ? rule.flatMap(rules)
+					: !rule || typeof rule !== 'object' ? []
+					: rule.ref ? [rule] : [...rules(rule.all), ...rules(rule.any)];
+				const rule = rules(dims.visibleWhen).find(r => r.ref === sizes.id && ['eq', 'in'].includes(r.op));
+				const wanted = [].concat(rule?.value ?? [])[0];
+				return sizes.options.find(option => option.id === wanted)?.id ?? null;
 			}
 
 			/** Accept a choice id or its visible label — merchants map by both. */

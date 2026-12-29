@@ -146,6 +146,12 @@ if (typeof this.PrintAppShopify === 'undefined') {
             if (titleTag) this.model.title = titleTag.getAttribute('content');
             
             let store = window.PrintAppShopify.getStorage(window.PrintAppShopify.STORAGEKEY);
+            // Not reopened: out of the storage too, or a re-rendered form
+            // would put last visit's design in the cart (restoreFormMounts).
+            if (store[this.model.productId] && !window.PrintAppShopify.resumable(store[this.model.productId], this.model.designData?.settings)) {
+                delete store[this.model.productId];
+                window.localStorage.setItem(window.PrintAppShopify.STORAGEKEY, JSON.stringify(store));
+            }
             let currentValue = store[this.model.productId] || {};
             // 'reorder' entries come from the account page and point at an
             // already-ordered project: it is only the SOURCE to duplicate from.
@@ -489,7 +495,7 @@ if (typeof this.PrintAppShopify === 'undefined') {
 
             const lang = feed.language || {};
             const saved = window.PrintAppShopify.getStorage(window.PrintAppShopify.STORAGEKEY)?.[productId];
-            const resuming = !!saved?.projectId && saved.action !== 'reorder';
+            const resuming = window.PrintAppShopify.resumable(saved, feed.settings) && !!saved.projectId && saved.action !== 'reorder';
 
             const wrap = document.createElement('div');
             wrap.className = 'printapp-card-buttons';
@@ -514,6 +520,17 @@ if (typeof this.PrintAppShopify === 'undefined') {
             wrap.appendChild(button);
             form.insertAdjacentElement('afterbegin', wrap);
             form.dataset.paCardShown = '1';
+        }
+
+        /**
+         * May a page open on this saved design? A store can turn that off
+         * (resumeDesigns): every visit starts a new design, on the settings
+         * the store has now. What the customer asked for themselves (Resume or
+         * Reorder on the account page, Save for later) always opens.
+         */
+        static resumable(saved, settings) {
+            if (!saved) return false;
+            return settings?.resumeDesigns !== false || !!saved.action || saved.saveForLater === true;
         }
 
         /** Does the form hold an add-to-cart control (a `form` attribute counts)? Our own buttons don't. */
